@@ -1,7 +1,39 @@
 // ============================================================
 // Telegram RSS Bot – KV-backed schedule + menu-based language
-// + FIX: RTL direction for Persian text in widgets without breaking LTR titles
-// + FIX: Widget button interactions using `onclick` for QuickJS compatibility
+// + per-chat per-anime tag lists (add + remove)
+// + profanity GIF replies (airing messages only, 6 random GIFs)
+// + trigger words loaded from words.json
+// + MAL Link rendered as a rich-message tg-button
+// + RTL for Persian rich messages via is_rtl
+// + rich-message URL extraction via unescaped full-payload search
+// + highlighted anime name via <mark>
+// + /schedule table with rich <input type="checkbox"> (date-accurate)
+// + standalone web app at /app (+ /api/schedule, /api/anime)
+// + anime detail modal (Alternative Titles + Information)
+// + direct-link Mini App (BotFather Web App section) for groups
+// + /debugreply diagnostic
+// + FIX: use `url` button (not `web_app`) with t.me direct link
+// + FIX: Durable Object owns broadcast queue + retry state
+// + FIX: migration from KV state handles legacy and object formats
+// + FIX: storage.list() returns Promise<Map> — await + for..of
+// + FIX: self-healing alarm via ensureAlarm()
+// + FIX: 3-layer message fallback (rich → plain<b> → raw text)
+// + FIX: isPermanentSendError catches parse errors
+// + FIX: newest-first queue order + retire stale (>1h or 6 tries)
+// + FIX: 400/403 treated as permanent
+// + FIX: handleEnqueue re-arms alarm to +100ms on new items
+// + FIX: MERGE pending items by animeKey + 45s grace period
+// + FIX: processPending re-reads schedule and upgrades batches
+// + NEW: /doflush reports per-chat failure reasons in Telegram
+// + NEW: /doself, /dodoctor, verbose [DO] logs
+// + NEW: /ultimatecatchrecipe — auto-responder that sends the
+//        per-chat tag list with a Tag me button whenever a
+//        message containing the trigger phrase is seen.
+//        Catch reply is a PLAIN message (no reply_to_message_id)
+//        so bot-to-bot flow isn't broken.
+// + NEW: Episode counter shows only the total ("Episodes: 13"),
+//        and is omitted entirely when the total is unknown.
+// + NO: channel_post support (only update.message is handled)
 // ============================================================
 
 import PROFANITY_ANIMATIONS from './gifs.json';
@@ -14,6 +46,7 @@ const SCHEDULE_TZ = { fa: 'Asia/Tehran', en: 'UTC' };
 const JST = 'Asia/Tokyo';
 
 const WEEK_KV_KEY = 'sched:anilist:v5:week';
+const WEEK_STALE_TTL_MS = 24 * 60 * 60 * 1000;
 const TAG_TTL_SEC = 90 * 24 * 60 * 60;
 const MAX_TAGS_PER_ANIME = 100;
 const MAX_MENTIONS_SHOWN = 30;
@@ -28,6 +61,8 @@ const DO_MAX_ITEM_ATTEMPTS = 6;
 const DO_STALE_ITEM_MS = 60 * 60 * 1000;
 const DO_BATCH_GRACE_MS = 45000;
 
+// ── /ultimatecatchrecipe ──
+// Trigger phrase WITHOUT brackets, using the same small-caps glyphs.
 const CATCH_TRIGGER = 'ᴀᴅᴅ⁠ ᴛʜɪs ᴄʜᴀʀᴀᴄᴛᴇʀ ᴛᴏ ʏᴏᴜʀ ʜᴀʀᴇᴍ ᴜsɪɴɢ';
 const CATCH_MODE_PREFIX = 'catchmode:';
 const CATCH_LIST_PREFIX = 'catchlist:';
@@ -368,6 +403,9 @@ async function sendCatchMessage(env, chatId, sourceMsg) {
     const lang = await getLang(env, chatId);
     const list = await getCatchList(env, chatId);
     const text = formatCatchListText(list, lang);
+    // Plain standalone message — no reply_to_message_id. Replying to a
+    // bot's message can trigger its reply-handler and break bot-to-bot
+    // flow (loops, error storms). Sending as a plain message is neutral.
     return await sendMessage(env, chatId, text, {
         reply_markup: buildCatchKeyboard(lang),
     });
@@ -807,9 +845,12 @@ function formatAiringMessage(title, epNum, totalEps, malLink, lang, prefix = '',
         if (totalEps && epNum >= totalEps) body += isFa ? ' (پایان)' : ' (end)';
     }
 
-    const counterLabel = isFa ? 'تعداد قسمت‌ها' : 'Episode Count';
-    const shown = batch ? batch.max : epNum;
-    const counter = totalEps ? `${counterLabel}: ${shown}/${totalEps}` : `${counterLabel}: ${shown}/?`;
+    // Counter: just the total. Omit entirely if unknown.
+    let counterHtml = '';
+    if (totalEps) {
+        const counterLabel = isFa ? 'تعداد قسمت‌ها' : 'Episodes';
+        counterHtml = `<p>${counterLabel}: ${totalEps}</p>`;
+    }
 
     let buttonHtml = '';
     if (malLink) {
@@ -822,7 +863,7 @@ function formatAiringMessage(title, epNum, totalEps, malLink, lang, prefix = '',
     }
 
     const prefixHtml = prefix ? `<p><b>${prefix}</b></p>` : '';
-    return `${prefixHtml}<p>${body}</p><p>${counter}</p>${buttonHtml}`;
+    return `${prefixHtml}<p>${body}</p>${counterHtml}${buttonHtml}`;
 }
 
 function formatAiringMessagePlain(title, epNum, totalEps, malLink, lang, prefix = '', batch = null) {
@@ -857,9 +898,11 @@ function formatAiringMessagePlain(title, epNum, totalEps, malLink, lang, prefix 
         if (totalEps && epNum >= totalEps) body += isFa ? ' (پایان)' : ' (end)';
     }
 
-    const counterLabel = isFa ? 'تعداد قسمت‌ها' : 'Episode Count';
-    const shown = batch ? batch.max : epNum;
-    body += `\n\n${counterLabel}: ${totalEps ? `${shown}/${totalEps}` : `${shown}/?`}`;
+    // Counter: just the total. Omit entirely if unknown.
+    if (totalEps) {
+        const counterLabel = isFa ? 'تعداد قسمت‌ها' : 'Episodes';
+        body += `\n\n${counterLabel}: ${totalEps}`;
+    }
 
     if (malLink) {
         const url = String(malLink);
@@ -904,9 +947,11 @@ function formatAiringMessageSafe(title, epNum, totalEps, malLink, lang, prefix =
         if (totalEps && epNum >= totalEps) body += isFa ? ' (پایان)' : ' (end)';
     }
 
-    const counterLabel = isFa ? 'تعداد قسمت‌ها' : 'Episode Count';
-    const shown = batch ? batch.max : epNum;
-    body += `\n\n${counterLabel}: ${totalEps ? `${shown}/${totalEps}` : `${shown}/?`}`;
+    // Counter: just the total. Omit entirely if unknown.
+    if (totalEps) {
+        const counterLabel = isFa ? 'تعداد قسمت‌ها' : 'Episodes';
+        body += `\n\n${counterLabel}: ${totalEps}`;
+    }
 
     if (malLink) {
         body += `\n\n${malLink}`;
@@ -1451,33 +1496,6 @@ async function sendRichMessage(env, chatId, html, extra = {}) {
     try { return await res.json(); } catch { return { ok: res.ok }; }
 }
 
-async function sendWidgetMessage(env, chatId, html, extra = {}) {
-    const res = await fetch(`${TELEGRAM_API}${env.BOT_TOKEN}/sendWidget`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chat_id: chatId, html, ...extra }),
-    });
-    try { return await res.json(); } catch { return { ok: res.ok }; }
-}
-
-async function answerWidgetQuery(env, widgetQueryId, data = {}) {
-    const res = await fetch(`${TELEGRAM_API}${env.BOT_TOKEN}/answerWidgetQuery`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ widget_query_id: widgetQueryId, ...data }),
-    });
-    try { return await res.json(); } catch { return { ok: res.ok }; }
-}
-
-async function editMessageWidgetData(env, chatId, messageId, chatData) {
-    const res = await fetch(`${TELEGRAM_API}${env.BOT_TOKEN}/editMessageWidgetData`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chat_id: chatId, message_id: messageId, chat_data: chatData }),
-    });
-    try { return await res.json(); } catch { return { ok: res.ok }; }
-}
-
 async function sendAiringMessage(env, chatId, title, epNum, totalEps, malLink, lang, prefix = '', batch = null) {
     const richHtml = formatAiringMessage(title, epNum, totalEps, malLink, lang, prefix, batch);
     const richRes = await sendRichMessage(env, chatId, richHtml, { is_rtl: lang === 'fa' });
@@ -1567,223 +1585,6 @@ function batchSuffix(b, lang) {
     return isFa ? ` (قسمت ${range}، پخش یک‌جا)` : ` (eps ${range}, batch)`;
 }
 
-// ── Widget HTML builder ──
-function buildScheduleWidgetHtml(initialDay, lang) {
-    const isFa = lang === 'fa';
-    const order = isFa ? DAYS_FA_ORDER : DAYS;
-    const labels = isFa ? DAY_FULL_FA : DAY_LABELS_EN;
-
-    // Day switcher buttons at the top
-    const dayButtons = order.map((d) => {
-        const label = labels[d];
-        return `<button class="day-btn" data-day="${d}" type="button">${label}</button>`;
-    }).join('');
-
-    return `<!DOCTYPE html>
-<html lang="${isFa ? 'fa' : 'en'}">
-<head>
-<meta charset="utf-8">
-<style>
-  * { box-sizing: border-box; }
-  html, body {
-    margin: 0; padding: 0;
-    background: var(--tg-theme-bg-color, #fff);
-    color: var(--tg-theme-text-color, #000);
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    /* No fixed height — let the client size the outer frame so it
-       fits the screen and can scroll naturally. */
-  }
-  .card { padding: 8px; }
-  h3 {
-    margin: 0 0 8px; font-size: 1.05rem; font-weight: 600;
-  }
-  .day-tabs {
-    display: flex; gap: 4px; overflow-x: auto; padding-bottom: 8px;
-    margin-bottom: 8px; -webkit-overflow-scrolling: touch;
-  }
-  .day-btn {
-    border: 1px solid var(--tg-theme-hint-color, #ddd);
-    background: var(--tg-theme-secondary-bg-color, #f0f0f0);
-    color: var(--tg-theme-text-color, #000);
-    padding: 6px 10px; border-radius: 8px; cursor: pointer;
-    font-size: 0.78rem; font-weight: 500; white-space: nowrap;
-    font-family: inherit;
-  }
-  .day-btn.active {
-    background: var(--tg-theme-button-color, #3390ec);
-    color: var(--tg-theme-button-text-color, #fff);
-    border-color: var(--tg-theme-button-color, #3390ec);
-  }
-  table { width: 100%; border-collapse: collapse; }
-  th, td {
-    padding: 8px 10px; text-align: start;
-    border-bottom: 1px solid var(--tg-theme-hint-color, #ddd);
-    font-size: 0.85rem;
-  }
-  th {
-    font-size: 0.7rem; text-transform: uppercase;
-    letter-spacing: 0.04em; color: var(--tg-theme-hint-color, #888);
-    font-weight: 700;
-  }
-  /* Apply RTL direction only to Persian header cells */
-  html[lang="fa"] th { direction: rtl; text-align: right; }
-  tr:last-child td { border-bottom: none; }
-  .time {
-    width: 78px; color: var(--tg-theme-hint-color, #888);
-    font-variant-numeric: tabular-nums; white-space: nowrap;
-  }
-  .title { font-weight: 500; }
-  .empty {
-    text-align: center; color: var(--tg-theme-hint-color, #888);
-    padding: 20px; font-style: italic;
-  }
-</style>
-</head>
-<body>
-<div class="card">
-  <h3 id="widget-title">📅</h3>
-  <div class="day-tabs">${dayButtons}</div>
-  <table>
-    <thead>
-      <tr><th>${isFa ? 'ساعت' : 'Time'}</th><th>${isFa ? 'انیمه' : 'Show'}</th></tr>
-    </thead>
-    <tbody id="widget-body"></tbody>
-  </table>
-</div>
-<script>
-(function() {
-  var isFa = ${isFa ? 'true' : 'false'};
-  var dayNames = ${JSON.stringify(isFa ? DAY_FULL_FA : DAY_LABELS_EN)};
-
-  function esc(s) {
-    return String(s == null ? '' : s)
-      .replace(/&/g, '&amp;').replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  }
-
-  function render(day, entries) {
-    var label = isFa ? (dayNames[day] || day) : day;
-    var tzLabel = isFa ? 'به وقت ایران' : 'UTC';
-
-    document.getElementById('widget-title').textContent =
-      '📅 ' + label + ' (' + tzLabel + ')';
-
-    document.querySelectorAll('.day-btn').forEach(function(btn) {
-      if (btn.getAttribute('data-day') === day) btn.classList.add('active');
-      else btn.classList.remove('active');
-    });
-
-    var body = document.getElementById('widget-body');
-    if (!entries || !entries.length) {
-      body.innerHTML = '<tr><td colspan="2" class="empty">' +
-        (isFa ? 'هیچ انتشار برنامه‌ریزی‌شده‌ای وجود ندارد.' : 'No releases scheduled.') +
-        '</td></tr>';
-      return;
-    }
-
-    var html = '';
-    for (var i = 0; i < entries.length; i++) {
-      var e = entries[i];
-      var t = e.time || '--:--';
-      var title = esc(e.title);
-      var suffix = e.batch ? esc(e.batch) : '';
-      var box = e.aired ? '☑️' : '☐';
-      html += '<tr><td class="time">' + t + '</td>' +
-              '<td class="title">' + box + ' ' + title + suffix + '</td></tr>';
-    }
-    body.innerHTML = html;
-  }
-
-  // Read initial state from Telegram (chatData is set by the bot).
-  try {
-    var initial = TelegramWidget.chatData;
-    if (initial) {
-      var parsed = JSON.parse(initial);
-      if (parsed && parsed.day) {
-        render(parsed.day, parsed.entries || []);
-      }
-    }
-  } catch (e) { /* ignore */ }
-
-  // Re-render whenever the bot updates chat_data.
-  TelegramWidget.onEvent('chatDataChanged', function(data) {
-    try {
-      var parsed = typeof data === 'string' ? JSON.parse(data) : data;
-      if (parsed && parsed.day) {
-        render(parsed.day, parsed.entries || []);
-      }
-    } catch (e) { /* ignore */ }
-  });
-
-  // Button taps send a request to the bot. The bot replies by
-  // updating chat_data; the widget then re-renders.
-  document.querySelectorAll('.day-btn').forEach(function(btn) {
-    btn.onclick = function() {
-      var day = btn.getAttribute('data-day');
-      TelegramWidget.request('sched:' + day).catch(function(err) {
-        // Show error state if the bot doesn't respond
-        console.warn('widget request failed', err);
-      });
-    };
-  });
-})();
-</script>
-</body>
-</html>`;
-}
-
-// ── Widget query handler ──
-async function handleWidgetQuery(env, widgetQuery) {
-    try {
-        const queryId = widgetQuery.id;
-        const chatId = widgetQuery.message && widgetQuery.message.chat && widgetQuery.message.chat.id;
-        const messageId = widgetQuery.message && widgetQuery.message.message_id;
-        const payload = widgetQuery.data || '';
-
-        if (!chatId || !messageId) {
-            await answerWidgetQuery(env, queryId, { error: 'missing context' });
-            return;
-        }
-
-        if (typeof payload === 'string' && payload.startsWith('sched:')) {
-            const dayKey = payload.slice('sched:'.length);
-            if (!DAYS.includes(dayKey)) {
-                await answerWidgetQuery(env, queryId, { error: 'invalid day' });
-                return;
-            }
-
-            const lang = await getLang(env, chatId);
-            const tz = SCHEDULE_TZ[lang] || SCHEDULE_TZ.en;
-            const entries = await fetchScheduleForDay(env, dayKey, tz);
-
-            // The HTML never changes. Only the state (chat_data) is
-            // updated, and the widget redraws itself via chatDataChanged.
-            const newData = JSON.stringify({
-                day: dayKey,
-                entries: entries.map((e) => ({
-                    title: e.title,
-                    time: convertToTz(e.airingAt, tz),
-                    aired: e.airingAt <= Math.floor(Date.now() / 1000),
-                    batch: batchSuffix(e.batchEpisodes, lang),
-                })),
-            });
-
-            const editRes = await editMessageWidgetData(env, chatId, messageId, newData);
-            if (!editRes || !editRes.ok) {
-                console.warn(`[WIDGET] editMessageWidgetData failed: ${JSON.stringify(editRes).slice(0, 300)}`);
-            }
-            // Acknowledge the query; ack and state-update are independent.
-            await answerWidgetQuery(env, queryId, { ok: true });
-            return;
-        }
-
-        await answerWidgetQuery(env, queryId, { error: 'unknown query' });
-    } catch (e) {
-        console.warn(`[WIDGET] handleWidgetQuery exception: ${e.message}`);
-    }
-}
-
-// ── Existing /schedule rich message builder (fallback) ──
 function formatDaySchedule(dayKey, entries, lang) {
     const isFa = lang === 'fa';
     const dayName = isFa ? DAY_FULL_FA[dayKey] : dayKey;
@@ -1906,35 +1707,6 @@ async function handleSchedule(env, chatId, chatType) {
         const tz = SCHEDULE_TZ[lang] || SCHEDULE_TZ.en;
         const today = getCurrentDay(tz);
         const entries = await fetchScheduleForDay(env, today, tz);
-
-        // Widgets are supported in private chats only in production.
-        if (chatType === 'private') {
-            const html = buildScheduleWidgetHtml(today, lang);
-            // Serialize the initial day + entries into chat_data so the
-            // widget can render immediately without waiting for a state
-            // update. Sent as a string (Bot API field is `chat_data`).
-            const initialData = JSON.stringify({
-                day: today,
-                entries: entries.map((e) => ({
-                    title: e.title,
-                    time: convertToTz(e.airingAt, tz),
-                    aired: e.airingAt <= Math.floor(Date.now() / 1000),
-                    batch: batchSuffix(e.batchEpisodes, lang),
-                })),
-            });
-
-            const widgetRes = await sendWidgetMessage(env, chatId, html, {
-                width: 0,       // 0 = automatic
-                height: 0,      // 0 = automatic
-                allow_queries: true,
-                chat_data: initialData,   // initial state read by the widget
-                caption: lang === 'fa' ? '📅 برنامه امروز' : "📅 Today's schedule",
-            });
-            if (widgetRes && widgetRes.ok) return;
-            console.warn('[SCHEDULE] widget failed, falling back to rich message:', JSON.stringify(widgetRes).slice(0, 300));
-        }
-
-        // Fallback / group chat path: existing rich message.
         await sendScheduleMessage(env, chatId, today, entries, lang, buildDayKeyboard(today, lang, chatType));
     } catch (e) {
         const lang = await getLang(env, chatId);
@@ -3169,12 +2941,6 @@ export default {
         try { update = await request.json(); } catch { return new Response('Bad Request', { status: 400 }); }
 
         try {
-            // ── Widget query (Bot API 10.4) ──
-            if (update.widget_query) {
-                await handleWidgetQuery(env, update.widget_query);
-                return new Response('OK', { status: 200 });
-            }
-
             if (update.message) {
                 const msg = update.message;
                 const chatId = msg.chat.id;
@@ -3182,6 +2948,7 @@ export default {
                 const chatType = msg.chat.type;
 
                 // ── /ultimatecatchrecipe auto-responder ──
+                // Runs for every non-private message before other handlers.
                 if (chatType !== 'private') {
                     try {
                         const isSelf = msg.from && msg.from.id === CACHED_BOT_ID;
