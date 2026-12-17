@@ -33,6 +33,8 @@
 //        so bot-to-bot flow isn't broken.
 // + NEW: Episode counter shows only the total ("Episodes: 13"),
 //        and is omitted entirely when the total is unknown.
+// + NEW: Episode counter is also omitted for finale airings
+//        (messages ending in "(end)" / "(پایان)").
 // + NO: channel_post support (only update.message is handled)
 // ============================================================
 
@@ -820,6 +822,7 @@ function formatAiringMessage(title, epNum, totalEps, malLink, lang, prefix = '',
     const nameHtml = `<mark><b>${base}</b></mark>`;
 
     let body;
+    let isEnd = false;
     if (batch) {
         const range = isFa ? `${batch.min} تا ${batch.max}` : `${batch.min} to ${batch.max}`;
         if (season) {
@@ -831,7 +834,7 @@ function formatAiringMessage(title, epNum, totalEps, malLink, lang, prefix = '',
                 ? `قسمت‌های ${range} انیمه ${nameHtml} اومد!`
                 : `${nameHtml} - Episodes ${range} Aired!`;
         }
-        if (totalEps && batch.max >= totalEps) body += isFa ? ' (پایان)' : ' (end)';
+        if (totalEps && batch.max >= totalEps) { body += isFa ? ' (پایان)' : ' (end)'; isEnd = true; }
     } else {
         if (season) {
             body = isFa
@@ -842,12 +845,12 @@ function formatAiringMessage(title, epNum, totalEps, malLink, lang, prefix = '',
                 ? `قسمت ${epNum} انیمه ${nameHtml} اومد!`
                 : `${nameHtml} - Episode ${epNum} Aired!`;
         }
-        if (totalEps && epNum >= totalEps) body += isFa ? ' (پایان)' : ' (end)';
+        if (totalEps && epNum >= totalEps) { body += isFa ? ' (پایان)' : ' (end)'; isEnd = true; }
     }
 
-    // Counter: just the total. Omit entirely if unknown.
+    // Counter: just the total. Omit entirely if unknown OR if this is a finale.
     let counterHtml = '';
-    if (totalEps) {
+    if (totalEps && !isEnd) {
         const counterLabel = isFa ? 'تعداد قسمت‌ها' : 'Episodes';
         counterHtml = `<p>${counterLabel}: ${totalEps}</p>`;
     }
@@ -873,6 +876,7 @@ function formatAiringMessagePlain(title, epNum, totalEps, malLink, lang, prefix 
     const isFa = lang === 'fa';
 
     let body;
+    let isEnd = false;
     if (batch) {
         const range = isFa ? `${batch.min} تا ${batch.max}` : `${batch.min} to ${batch.max}`;
         if (season) {
@@ -884,7 +888,7 @@ function formatAiringMessagePlain(title, epNum, totalEps, malLink, lang, prefix 
                 ? `قسمت‌های ${range} انیمه ${nameHtml} اومد!`
                 : `${nameHtml} - Episodes ${range} Aired!`;
         }
-        if (totalEps && batch.max >= totalEps) body += isFa ? ' (پایان)' : ' (end)';
+        if (totalEps && batch.max >= totalEps) { body += isFa ? ' (پایان)' : ' (end)'; isEnd = true; }
     } else {
         if (season) {
             body = isFa
@@ -895,11 +899,11 @@ function formatAiringMessagePlain(title, epNum, totalEps, malLink, lang, prefix 
                 ? `قسمت ${epNum} انیمه ${nameHtml} اومد!`
                 : `${nameHtml} - Episode ${epNum} Aired!`;
         }
-        if (totalEps && epNum >= totalEps) body += isFa ? ' (پایان)' : ' (end)';
+        if (totalEps && epNum >= totalEps) { body += isFa ? ' (پایان)' : ' (end)'; isEnd = true; }
     }
 
-    // Counter: just the total. Omit entirely if unknown.
-    if (totalEps) {
+    // Counter: just the total. Omit entirely if unknown OR if this is a finale.
+    if (totalEps && !isEnd) {
         const counterLabel = isFa ? 'تعداد قسمت‌ها' : 'Episodes';
         body += `\n\n${counterLabel}: ${totalEps}`;
     }
@@ -922,6 +926,7 @@ function formatAiringMessageSafe(title, epNum, totalEps, malLink, lang, prefix =
     const pre = prefix ? `${prefix}\n` : '';
 
     let body;
+    let isEnd = false;
     if (batch) {
         const range = isFa ? `${batch.min} تا ${batch.max}` : `${batch.min} to ${batch.max}`;
         if (season) {
@@ -933,7 +938,7 @@ function formatAiringMessageSafe(title, epNum, totalEps, malLink, lang, prefix =
                 ? `قسمت‌های ${range} انیمه ${base} اومد!`
                 : `${base} - Episodes ${range} Aired!`;
         }
-        if (totalEps && batch.max >= totalEps) body += isFa ? ' (پایان)' : ' (end)';
+        if (totalEps && batch.max >= totalEps) { body += isFa ? ' (پایان)' : ' (end)'; isEnd = true; }
     } else {
         if (season) {
             body = isFa
@@ -944,11 +949,11 @@ function formatAiringMessageSafe(title, epNum, totalEps, malLink, lang, prefix =
                 ? `قسمت ${epNum} انیمه ${base} اومد!`
                 : `${base} - Episode ${epNum} Aired!`;
         }
-        if (totalEps && epNum >= totalEps) body += isFa ? ' (پایان)' : ' (end)';
+        if (totalEps && epNum >= totalEps) { body += isFa ? ' (پایان)' : ' (end)'; isEnd = true; }
     }
 
-    // Counter: just the total. Omit entirely if unknown.
-    if (totalEps) {
+    // Counter: just the total. Omit entirely if unknown OR if this is a finale.
+    if (totalEps && !isEnd) {
         const counterLabel = isFa ? 'تعداد قسمت‌ها' : 'Episodes';
         body += `\n\n${counterLabel}: ${totalEps}`;
     }
