@@ -27,7 +27,7 @@ const ERRORS_KEY = 'errors:recent';
 const BOT_INFO_KEY = 'bot:info';
 const MENTION_LOG_KEY = 'mention:log';
 
-const SERVER_HOST = 'deepvalley-ZLKV.aternos.me';
+const SERVER_HOST = '';
 const SERVER_PORT = 25565;
 const SERVER_TARGETS_KEY = 'server:targets';
 const SERVER_LAST_KEY = 'server:lastStatus';
